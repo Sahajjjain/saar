@@ -1,0 +1,11 @@
+import React from 'react';
+import {createRoot} from 'react-dom/client';
+import './app18.css';
+import '../seed.js';
+import './discovery.js';
+import icon from '../icon.svg';
+window.React=React;
+window.LKD_API_URL=import.meta.env.VITE_API_URL||'/api';
+window.LKD_MOUNT=App=>createRoot(document.getElementById('root')).render(React.createElement(App));
+window.LKD_ICON=icon;
+import('./app.js');

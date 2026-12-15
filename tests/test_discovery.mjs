@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import '../frontend/src/discovery.js';
+const D=globalThis.SaarDiscovery, rows=JSON.parse(fs.readFileSync(new URL('../backend/seed.json',import.meta.url),'utf8'));
+const check=(label,fn)=>{fn();console.log('PASS',label)};
+check('48 entries; genuine initial engagement',()=>{assert.equal(rows.length,48);assert(rows.every(q=>q.likes===0&&q.tags.length&&q.meaning))});
+check('intention ranking',()=>{const r=D.rank(rows,rows,{intent:'courage'});assert(r.slice(0,5).every(x=>x.metadata.tags.includes('courage')))});
+check('language preference',()=>{assert(D.rank(rows,rows,{language:'Urdu'}).every(x=>D.lang(x.quote)==='Urdu'))});
+check('cross-language retrieval',()=>{const r=D.rank(rows,rows,{query:'peace'});assert(r.some(x=>D.lang(x.quote)==='Hindi'));assert(r.some(x=>D.lang(x.quote)==='Urdu'));assert(r[0].relevance>0)});
+check('author alias retrieval',()=>{assert(D.rank(rows,rows,{query:'Kabir'}).some(x=>x.quote.author==='कबीर दास'))});
+check('unknown search does not return irrelevant results',()=>{assert.equal(D.rank(rows,rows,{query:'zzzzabcdef'}).length,0)});
+check('current exclusion and ranked score',()=>{const r=D.rank(rows,rows,{intent:'peace',current:2});assert(!r.some(x=>x.quote.id===2));assert(r.every((x,i)=>i===0||r[i-1].score>=x.score))});
+check('saved preference affects scores',()=>{const q=rows.find(x=>x.tags.includes('love')),a=D.rank(rows,rows,{saved:[q.id]}),b=D.rank(rows,rows,{});assert(a.find(x=>x.quote.id===q.id).score>b.find(x=>x.quote.id===q.id).score)});
+check('edited quote does not inherit stale metadata',()=>{assert.equal(D.metadata({...rows[1],text:'Edited text'},rows).meaning,'')});

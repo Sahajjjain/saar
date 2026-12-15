@@ -1,0 +1,11 @@
+PASS product home, no academic labels
+PASS intention recommendation
+PASS Urdu recommendation
+PASS listening queue, navigation and speed control (no live speech)
+PASS ranked search, alias, empty state
+PASS create, like, save
+PASS edit and poster PNG export
+PASS delete
+PASS focus mode
+PASS reflection save, export, delete
+PASS widths 360, 390, 768, 1024, 1440 and mobile menu; no JavaScript exceptions

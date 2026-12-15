@@ -1,0 +1,9 @@
+PASS 48 entries; genuine initial engagement
+PASS intention ranking
+PASS language preference
+PASS cross-language retrieval
+PASS author alias retrieval
+PASS unknown search does not return irrelevant results
+PASS current exclusion and ranked score
+PASS saved preference affects scores
+PASS edited quote does not inherit stale metadata
