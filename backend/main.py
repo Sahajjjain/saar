@@ -33,14 +33,14 @@ async def lifespan(app):
     with SessionLocal() as db: seed_database(db)
     yield
 
-app = FastAPI(title='SAAR • Literary Wisdom API', version='4.0.0', lifespan=lifespan)
+app = FastAPI(title='SAAR • Literary Wisdom API', version='4.1.0', lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=[s.strip() for s in os.getenv('CORS_ORIGINS','http://localhost:5173,http://127.0.0.1:5173').split(',') if s.strip()], allow_methods=['GET','POST','PUT','DELETE'], allow_headers=['Content-Type','X-Editor-Token'])
 router = APIRouter()
 
 def require_editor(x_editor_token: str | None = Header(default=None)):
     expected=os.getenv('SAAR_EDITOR_TOKEN','')
-    if expected and not secrets.compare_digest((x_editor_token or '').encode(), expected.encode()):
-        raise HTTPException(403, 'An editor key is required to change the shared library')
+    if not expected or not secrets.compare_digest((x_editor_token or '').encode(), expected.encode()):
+        raise HTTPException(403, 'Only a configured administrator can edit or delete shared quotes')
 
 def get_quote(db, quote_id):
     q = db.get(Quote, quote_id)
@@ -50,7 +50,7 @@ def get_quote(db, quote_id):
 @router.get('/health')
 def health(db: Session=Depends(get_db)):
     db.execute(text('SELECT 1'))
-    return {'status':'online','editor_required':bool(os.getenv('SAAR_EDITOR_TOKEN','')),'database':engine.dialect.name,'quotes':db.scalar(select(func.count()).select_from(Quote)), 'tts':'edge-tts' if importlib.util.find_spec('edge_tts') else 'browser fallback'}
+    return {'status':'online','editor_required':True,'public_contributions':True,'admin_enabled':bool(os.getenv('SAAR_EDITOR_TOKEN','')),'database':engine.dialect.name,'quotes':db.scalar(select(func.count()).select_from(Quote)), 'tts':'edge-tts' if importlib.util.find_spec('edge_tts') else 'browser fallback'}
 
 @router.get('/quotes', response_model=list[QuoteResponse])
 def quotes(category: str | None=None, search: str | None=None, sort_by: Literal['newest','likes']='newest', db: Session=Depends(get_db)):
@@ -76,8 +76,10 @@ def popular(limit:int=Query(5,ge=1,le=100),db:Session=Depends(get_db)):
 @router.get('/quotes/{quote_id}',response_model=QuoteResponse)
 def single(quote_id:int,db:Session=Depends(get_db)): return get_quote(db,quote_id)
 
-@router.post('/quotes',response_model=QuoteResponse,status_code=201, dependencies=[Depends(require_editor)])
+@router.post('/quotes',response_model=QuoteResponse,status_code=201)
 def create(payload:QuoteCreate,db:Session=Depends(get_db)):
+    if db.scalar(select(Quote.id).where(Quote.text==payload.text, Quote.author==payload.author).limit(1)) is not None:
+        raise HTTPException(409, 'This quote is already in the library.')
     q=Quote(**payload.model_dump()); db.add(q); db.commit(); db.refresh(q); return q
 
 @router.put('/quotes/{quote_id}',response_model=QuoteResponse,dependencies=[Depends(require_editor)])
@@ -96,27 +98,46 @@ def like(quote_id:int,db:Session=Depends(get_db)):
     if result.rowcount==0: raise HTTPException(404,'Quote not found')
     db.commit(); return get_quote(db,quote_id)
 
-def voice_for(s):
-    if re.search(r'[\u0900-\u097f]',s): return 'hi-IN-MadhurNeural'
-    if re.search(r'[\u0600-\u06ff]',s): return 'ur-PK-AsadNeural'
-    return 'en-IN-PrabhatNeural'
+def voice_for(s, gender: Literal['male', 'female']='male'):
+    female = gender == 'female'
+    if re.search(r'[\u0900-\u097f]', s):
+        return 'hi-IN-SwaraNeural' if female else 'hi-IN-MadhurNeural'
+    if re.search(r'[\u0600-\u06ff]', s):
+        return 'ur-PK-UzmaNeural' if female else 'ur-PK-AsadNeural'
+    return 'en-IN-NeerjaNeural' if female else 'en-IN-PrabhatNeural'
+
+def narration_text(quote, author):
+    quote = quote.strip()
+    author = (author or '').strip()
+    if not author:
+        return quote
+    prefix = ('रचना: ' if re.search(r'[\u0900-\u097f]', quote) else
+              'کلام: ' if re.search(r'[\u0600-\u06ff]', quote) else 'By ')
+    pause = '' if quote.endswith(('.', '!', '?', '।', '॥', '۔', '؟', '…')) else '.'
+    return quote + pause + '\n\n' + prefix + author
 
 cache=OrderedDict(); gate=asyncio.Semaphore(3)
 @router.get('/quotes/{quote_id}/tts')
-async def tts(quote_id:int,db:Session=Depends(get_db)):
-    q=get_quote(db,quote_id); phrase=q.text; db.close()
-    voice=voice_for(phrase); key=hashlib.sha256((voice+phrase).encode()).hexdigest()
+async def tts(quote_id:int,voice:Literal['male','female']='male',db:Session=Depends(get_db)):
+    q=get_quote(db,quote_id)
+    phrase=narration_text(q.text,q.author)
+    gender=voice
+    voice=voice_for(q.text,gender)
+    db.close()
+    pitch='+2Hz' if gender=='female' else '-10Hz'
+    rate='-8%' if gender=='female' else '-12%'
+    key=hashlib.sha256((voice+'|'+pitch+'|'+rate+'|'+phrase).encode()).hexdigest()
     if key not in cache:
         try:
             import edge_tts
             async def synth():
                 async with gate:
                     data=bytearray()
-                    async for chunk in edge_tts.Communicate(phrase,voice,rate='-12%',pitch='-10Hz').stream():
+                    async for chunk in edge_tts.Communicate(phrase,voice,rate=rate,pitch=pitch).stream():
                         if chunk['type']=='audio': data.extend(chunk['data'])
                     if not data: raise ValueError('No audio')
                     return bytes(data)
-            audio=await asyncio.wait_for(synth(),timeout=6)
+            audio=await asyncio.wait_for(synth(),timeout=12)
             cache[key]=audio
             while len(cache)>12: cache.popitem(last=False)
         except Exception as exc:
